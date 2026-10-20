@@ -1,0 +1,16 @@
+.idea/
+*.iml
+**/target/
+
+# Local build and dependency caches
+**/.m2-local/
+**/node_modules/
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Local editor and IDE settings
+**/.vscode/
+**/.idea/
