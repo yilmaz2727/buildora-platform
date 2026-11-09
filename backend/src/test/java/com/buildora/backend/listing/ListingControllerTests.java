@@ -17,12 +17,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.buildora.backend.listing.repository.ListingRepository;
 import com.buildora.backend.listing.entity.Listing;
 import com.buildora.backend.user.repository.UserRepository;
+import com.buildora.backend.project.repository.ProjectRepository;
+import com.buildora.backend.application.repository.ApplicationRepository;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -37,6 +40,9 @@ class ListingControllerTests {
 
     @Autowired
     private UserRepository userRepository;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private ProjectRepository projectRepository;
+    @Autowired private ApplicationRepository applicationRepository;
 
     private String token;
     private String otherToken;
@@ -81,7 +87,9 @@ class ListingControllerTests {
 
     @AfterEach
     void cleanTestData() {
+        applicationRepository.deleteAll();
         listingRepository.deleteAll();
+        projectRepository.deleteAll();
         userRepository.deleteAll();
     }
 
@@ -326,6 +334,96 @@ class ListingControllerTests {
         mockMvc.perform(delete("/api/listings/{id}", listingId))
                 .andExpect(status().isUnauthorized());
         assertThat(listingRepository.findById(listingId)).isPresent();
+    }
+
+    @Test
+    void expiredListingsStayInMineAndDetailButDisappearFromDiscoveryTotals() throws Exception {
+        createListing("Süresiz ilan");
+        createListing("Süresi dolan ilan");
+        Long expiredId = listingRepository.findAll().stream().filter(item -> item.getTitle().equals("Süresi dolan ilan")).findFirst().orElseThrow().getId();
+        jdbc.update("UPDATE listings SET application_deadline = ? WHERE id = ?", java.sql.Timestamp.from(Instant.now().minusSeconds(3600)), expiredId);
+        mockMvc.perform(get("/api/listings?page=0&size=1").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1));
+        mockMvc.perform(get("/api/listings?query=dolan").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(get("/api/listings/mine?expired=true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].expired").value(true));
+        mockMvc.perform(get("/api/listings/{id}", expiredId).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.expired").value(true));
+        mockMvc.perform(post("/api/listings/{id}/applications", expiredId).header("Authorization", "Bearer " + otherToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"Katılmak istiyorum\"}"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void discoverySearchAndWorkModeFilterUseDatabasePagination() throws Exception {
+        mockMvc.perform(post("/api/listings").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Backend rolü\",\"description\":\"API geliştirme\",\"workMode\":\"REMOTE\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/listings").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Frontend rolü\",\"description\":\"Arayüz geliştirme\",\"workMode\":\"OFFICE\",\"city\":\"İstanbul\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/api/listings?query=rol&workMode=REMOTE&page=0&size=1").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1)).andExpect(jsonPath("$.content[0].title").value("Backend rolü"));
+        mockMvc.perform(get("/api/listings?workMode=HYBRID").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void rejectsPastDeadlineButAllowsUnchangedExpiredDateOnEdit() throws Exception {
+        String past = Instant.now().minusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
+        mockMvc.perform(post("/api/listings").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Yeni\",\"description\":\"Test\",\"applicationDeadline\":\"" + past + "\"}"))
+                .andExpect(status().isBadRequest());
+        createListing("Eski ilan");
+        Long id = listingRepository.findAll().getFirst().getId();
+        jdbc.update("UPDATE listings SET application_deadline = ? WHERE id = ?", java.sql.Timestamp.from(Instant.parse(past)), id);
+        mockMvc.perform(put("/api/listings/{id}", id).header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Güncellendi\",\"description\":\"Test\",\"applicationDeadline\":\"" + past + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.title").value("Güncellendi"));
+    }
+
+    @Test
+    void cannotAttachAnotherUsersPrivateProject() throws Exception {
+        String project = mockMvc.perform(post("/api/projects").header("Authorization", "Bearer " + otherToken)
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                    {"name":"Özel proje","purpose":"Amaç","description":"Açıklama","maturityStage":"IDEA","workMode":"REMOTE","technologies":[],"collaborationTools":[]}
+                    """))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        Long id = Long.valueOf(project.replaceAll(".*\"id\":([0-9]+).*", "$1"));
+        mockMvc.perform(post("/api/listings").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Rol\",\"description\":\"Test\",\"projectId\":" + id + "}"))
+                .andExpect(status().isBadRequest());
+        assertThat(listingRepository.count()).isZero();
+    }
+
+    @Test
+    void legacyUpdateKeepsEnrichedFieldsAndOldApplicationsRemainActionableAfterExpiry() throws Exception {
+        String deadline = Instant.now().plusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
+        String created = mockMvc.perform(post("/api/listings").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Rol\",\"description\":\"Test\",\"technologies\":[\"Java\",\"java\"],\"applicationDeadline\":\"" + deadline + "\"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.technologies.length()").value(1))
+                .andReturn().getResponse().getContentAsString();
+        Long id = Long.valueOf(created.replaceAll(".*\"id\":([0-9]+).*", "$1"));
+        String application = mockMvc.perform(post("/api/listings/{id}/applications", id).header("Authorization", "Bearer " + otherToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"Katılmak istiyorum\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        Long applicationId = Long.valueOf(application.replaceAll(".*\"id\":([0-9]+).*", "$1"));
+        mockMvc.perform(put("/api/listings/{id}", id).header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Yeni rol\",\"description\":\"Yeni açıklama\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.technologies[0]").value("Java"))
+                .andExpect(jsonPath("$.applicationDeadline").value(deadline));
+        jdbc.update("UPDATE listings SET application_deadline = ? WHERE id = ?", java.sql.Timestamp.from(Instant.now().minusSeconds(3600)), id);
+        mockMvc.perform(get("/api/listings/{id}/applications", id).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/applications/{id}/status", applicationId)
+                .header("Authorization", "Bearer " + token).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"ACCEPTED\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACCEPTED"));
+        assertThat(applicationRepository.count()).isEqualTo(1);
     }
 
     private void createListing(String title) throws Exception {

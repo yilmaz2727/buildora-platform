@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RequestParam;
+import com.buildora.backend.project.entity.WorkMode;
 
 import com.buildora.backend.listing.dto.CreateListingRequest;
 import com.buildora.backend.listing.dto.ListingResponse;
@@ -42,8 +44,18 @@ public class ListingController {
 
     @GetMapping
     public Page<ListingResponse> findAll(
-            @PageableDefault(size = 20, sort = {"createdAt", "id"}, direction = Sort.Direction.DESC) Pageable pageable) {
-        return listingService.findAll(pageable);
+            @PageableDefault(size = 20, sort = {"createdAt", "id"}, direction = Sort.Direction.DESC) Pageable pageable,
+            @RequestParam(required = false) String query,
+            @RequestParam(required = false) WorkMode workMode) {
+        return listingService.findAll(pageable, query, workMode);
+    }
+
+    @GetMapping("/mine")
+    public Page<ListingResponse> mine(
+            @PageableDefault(size = 20, sort = {"createdAt", "id"}, direction = Sort.Direction.DESC) Pageable pageable,
+            @RequestParam(defaultValue = "false") boolean expired,
+            Authentication authentication) {
+        return listingService.findMine(pageable, authentication.getName(), expired);
     }
 
     @GetMapping("/{id}")

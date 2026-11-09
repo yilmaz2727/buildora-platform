@@ -9,6 +9,11 @@ import { ListingDetailPage } from './pages/ListingDetailPage'
 import { MyApplicationsPage } from './pages/MyApplicationsPage'
 import { ListingFormPage } from './pages/ListingFormPage'
 import { ListingApplicationsPage } from './pages/ListingApplicationsPage'
+import { MyProfilePage } from './pages/MyProfilePage'
+import { ProfilePage } from './pages/ProfilePage'
+import { MyProjectsPage } from './pages/MyProjectsPage'
+import { ProjectFormPage } from './pages/ProjectFormPage'
+import { ProjectDetailPage } from './pages/ProjectDetailPage'
 
 function HomeRedirect() {
   const { user, loading } = useAuth()
@@ -28,6 +33,12 @@ export function App() {
         <Route path="/listings" element={<ListingsPage />} />
         <Route path="/listings/:id" element={<ListingDetailPage />} />
         <Route path="/my-applications" element={<MyApplicationsPage />} />
+        <Route path="/projects" element={<MyProjectsPage />} />
+        <Route path="/projects/new" element={<ProjectFormPage />} />
+        <Route path="/projects/:id" element={<ProjectDetailPage />} />
+        <Route path="/projects/:id/edit" element={<ProjectFormPage />} />
+        <Route path="/profile" element={<MyProfilePage />} />
+        <Route path="/users/:id" element={<ProfilePage />} />
       </Route>
     </Route>
     <Route path="*" element={<HomeRedirect />} />

@@ -43,6 +43,9 @@ public class ApplicationService {
     @Transactional
     public ApplicationResponse create(Long listingId, CreateApplicationRequest request, String subject) {
         Listing listing = findListing(listingId);
+        if (listing.isExpired(Instant.now())) {
+            throw new ConflictException("Bu ilanın son başvuru tarihi geçti.");
+        }
         Long applicantId = parseUserId(subject);
         if (listing.getCreatedBy().getId().equals(applicantId)) {
             throw new ForbiddenException("Kendi ilanınıza başvuramazsınız.");

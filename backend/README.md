@@ -7,7 +7,9 @@ Aynı PowerShell oturumunda PostgreSQL parolasını ve JWT imzalama anahtarını
 ~~~powershell
 $env:DB_PASSWORD = "postgres-parolan"
 $jwtBytes = New-Object byte[] 32
-[System.Security.Cryptography.RandomNumberGenerator]::Fill($jwtBytes)
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($jwtBytes)
+$rng.Dispose()
 $env:JWT_SECRET = [Convert]::ToBase64String($jwtBytes)
 ~~~
 
